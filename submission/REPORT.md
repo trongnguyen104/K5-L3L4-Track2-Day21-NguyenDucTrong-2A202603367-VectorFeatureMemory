@@ -4,7 +4,12 @@
 **Họ và tên:** Nguyễn Đức Trọng  
 **MSSV:** 2A202603367  
 
-**Máy đo:** CPU: [bổ sung từ máy thực nghiệm] · Số lõi: [bổ sung] · RAM: [bổ sung] · Hệ điều hành: Windows [bổ sung phiên bản] · Compose: [xác nhận compose.yaml hoặc compose.small.yaml].
+**Máy đo:** 
+- Hệ điều hành: Windows 10
+- Python: 3.12.10
+- Docker: 28.0.4
+- CPU: Intel Core i5-1035G4, 4 cores, 8 logical processors
+- RAM: 8GB
 
 ---
 
@@ -32,76 +37,80 @@ SLO cần đặt trên p99 thay vì chỉ dùng trung bình vì độ trễ trun
 
 Kết quả exact search cần lấy từ dòng `index=none` trong `results/fraud.csv`.
 
-- p50: **[điền giá trị từ dòng index=none] ms**.
-- p99: **[điền giá trị từ dòng index=none] ms**.
+- p50: **22.34 ms**.
+- p99: **33.36 ms**.
 
 Ở quy mô dữ liệu PaySim của bài lab, exact search vẫn là đường đối chứng quan trọng vì cho kết quả chính xác và không có sai số xấp xỉ. Chỉ nên chuyển sang ANN khi số lượng vector, tải truy vấn hoặc yêu cầu độ trễ khiến exact search không còn đáp ứng SLO. Không thể suy ra một ngưỡng số lượng giao dịch bắt buộc dùng ANN nếu chưa có benchmark tại nhiều quy mô dữ liệu.
 
 ## A3. Ramp test và định luật Little
 
-Kết quả đầu gối (knee) cần trích từ `results/ramp.csv` và `results/ramp.png`:
+Ramp test sử dụng pg-hnsw với `ef_search=40`.
 
-- Cấu hình bắt đầu xuất hiện đầu gối: **[điền engine và tham số]**.
-- Mức tải tại đầu gối: **[điền QPS]**.
-- p99 tại điểm đó: **[điền ms]**.
+| Concurrency | QPS | p50 (ms) | p99 (ms) | Little's L | Errors |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 281.3 | 3.21 | 8.63 | 1.00 | 0 |
+| 2 | 454.6 | 3.70 | 9.87 | 2.00 | 0 |
+| 8 | 1,009.1 | 6.94 | 21.42 | 7.65 | 0 |
+| 16 | 1,111.1 | 13.25 | 37.99 | 16.01 | 0 |
+| 64 | 1,013.7 | 53.59 | 212.89 | 61.41 | 0 |
 
-Kiểm tra định luật Little:
+Ở concurrency 1–8, QPS tăng rõ rệt. Khi tăng lên 16, QPS chỉ tăng nhẹ trong khi p99 tăng lên 37.99 ms. Ở concurrency 64, QPS giảm còn 1,013.7 nhưng p99 tăng đến 212.89 ms.
 
-\[
-L = \lambda W
-\]
+Điều này cho thấy hệ thống bắt đầu tiến gần điểm bão hòa từ concurrency 16; concurrency 64 đã thể hiện quá tải rõ rệt.
 
-Trong đó:
-- \(L\): số yêu cầu trung bình đang được xử lý.
-- \(\lambda\): throughput (QPS).
-- \(W\): thời gian xử lý trung bình tính bằng giây.
+Theo định luật Little:
 
-Trong kết quả benchmark, trường `littles_L` được tính bằng `qps × mean_ms / 1000` và cần được so sánh với `conc`. Ví dụ, lần churn PostgreSQL có `littles_L = 15.99`, gần với concurrency 16, cho thấy quan hệ tải và thời gian chờ phù hợp với định luật Little.
+**L = X × R**
 
-Số replica để phục vụ 2.000 TPS giờ cao điểm:
+Trong đó L là số request trung bình đang ở trong hệ thống, X là throughput và R là thời gian phản hồi trung bình. Kết quả Little's L trong bảng tăng từ 1 lên 61.41 khi concurrency tăng, phản ánh lượng request tồn đọng tăng theo tải.
 
-\[
-N = \left\lceil \frac{2000}{QPS_{\text{an toàn mỗi replica}}} \right\rceil
-\]
-
-Cần sử dụng QPS tại điểm còn đáp ứng p99, recall và các SLO khác, không dùng throughput cực đại khi hệ thống đã qua đầu gối. **Chưa đủ dữ liệu ramp để đưa ra số replica đáng tin cậy.**
+Không thể suy ra chính xác số replica cần thiết cho 2,000 TPS chỉ từ một ramp test trên một máy. Cần benchmark nhiều replica và đo thêm chi phí điều phối, mạng, cơ sở dữ liệu cũng như độ trễ p99 tổng thể.
 
 ---
 
 # Phần B. Index và đánh đổi
 
-## B1. So sánh cấu hình index
+## B1. So sánh cấu hình
 
-Các số liệu dưới đây lấy từ kết quả Part A và trạng thái build đã quan sát. Những trường không có số liệu xác nhận được để trống, không nội suy.
+Các kết quả trong `results/sweep.csv` cho thấy sự đánh đổi giữa recall, QPS và độ trễ.
 
-| Engine | `--opt` | Build (s) | Dung lượng (MB) | RAM (MB) | `--set` đạt recall ≥ 0,90 | Recall | QPS |
-|---|---|---:|---:|---:|---|---:|---:|
-| pg-hnsw | mặc định | 204,1 | 371,1 | 883,0 | `ef_search=20` | 0,9046 | 1.169,8 |
-| pg-vchordrq | mặc định | [bổ sung] | [bổ sung] | [bổ sung] | `probes=10` | 0,9044 | 592,6 |
-| qd-int8 | mặc định | [bổ sung] | 402,0 | 551,0* | `ef=64` | 0,9467 | 510,8 |
+| Engine | Cấu hình | Recall | QPS | p99 (ms) | Errors |
+|---|---|---:|---:|---:|---:|
+| pg-hnsw | ef_search=10 | 0.8233 | 1,781.1 | 16.00 | 0 |
+| pg-hnsw | ef_search=20 | 0.9046 | 1,169.8 | 18.21 | 8 |
+| pg-hnsw | ef_search=40 | 0.9549 | 535.9 | 29.19 | 8 |
+| pg-hnsw | ef_search=80 | 0.9776 | 720.0 | 26.15 | 8 |
+| pg-hnsw | ef_search=160 | 0.9901 | 458.6 | 39.95 | 8 |
+| pg-vchordrq | probes=10 | 0.9044 | 592.6 | 54.37 | 0 |
+| pg-vchordrq | probes=40 | 0.9846 | 443.4 | 56.50 | 0 |
+| qd-int8 | ef=32 (lần sweep sau) | 0.8998 | 495.2 | 26.75 | 8 |
+| qd-int8 | ef=64 (lần sweep sau) | 0.9467 | 510.8 | 20.09 | 8 |
+| qd-int8 | ef=128 (lần sweep sau) | 0.9700 | 344.8 | 67.59 | 8 |
+| qd-int8 | ef=256 (lần sweep sau) | 0.9830 | 346.5 | 34.87 | 8 |
 
-\* RAM 551 MB là số liệu trạng thái Qdrant tại thời điểm kiểm tra build, không phải RAM đo đồng thời với lượt sweep.
+Lưu ý: các dòng có `errors=8` không phải kết quả benchmark sạch. QPS và p99 của những dòng này cần được xem là số liệu quan sát trong lần chạy, không phải năng lực ổn định đã được xác nhận.
 
-Nguồn số liệu:
-- PostgreSQL HNSW: `results/state.json`, `results/sweep.csv`, cấu hình `ef_search=20`.
-- VectorChordRQ: `results/sweep.csv`, cấu hình `probes=10`.
-- Qdrant INT8: `results/state.json`, `results/sweep.csv`, cấu hình `ef=64`.
+Với ngưỡng recall 0.90, pg-hnsw `ef_search=20` là cấu hình đầu tiên trong dãy tham số đạt ngưỡng, với recall 0.9046. pg-vchordrq `probes=10` đạt recall 0.9044 nhưng p99 cao hơn đáng kể.
 
-`results/pareto.png` cần được đặt kèm báo cáo sau khi xác nhận file thực tế.
+Thông tin build và tài nguyên:
 
-**VectorChord so với HNSW:** VectorChordRQ sử dụng cơ chế residual quantization và tham số `probes` để điều khiển mức tìm kiếm. Trong sweep, `probes=10` đạt recall 0,9044 với QPS 592,6, thấp hơn HNSW tại `ef_search=20` (QPS 1.169,8). Vì vậy, không thể kết luận VectorChord nhanh hơn HNSW chỉ dựa trên dung lượng hoặc loại index; cần so sánh đồng thời thời gian build, dung lượng, RAM, recall và p99.
+- pg-hnsw: `build_s=197.1` giây trong `results/state.json`; index khoảng 371.1 MB; RAM ghi nhận khoảng 1,003 MB trong trạng thái churn.
+- qd-int8: `results/state.json` ghi disk 402 MB và RAM 551 MB tại thời điểm snapshot.
+- pg-vchordrq: `results/sweep.csv` ghi size 394.4 MB, RAM 898.7 MB, build time 36.1 giây.
 
-**Halfvec:** Chưa có số liệu build và dung lượng `pg-halfvec` được cung cấp trong kết quả hiện tại nên không đưa ra tỷ lệ giảm dung lượng. Về nguyên lý, halfvec dùng biểu diễn 16-bit thay cho float32 32-bit, làm giảm kích thước phần vector lưu trữ. QPS có thể tăng do giảm lưu lượng đọc và áp lực bộ nhớ, nhưng hiệu quả thực tế phụ thuộc CPU, cache, index và chi phí chuyển đổi kiểu dữ liệu.
+Các số liệu tài nguyên được ghi nhận ở các thời điểm và trạng thái khác nhau, do đó không nên xem chúng là phép đo đồng thời hoàn toàn tương đương.
+
+Về xu hướng, pg-hnsw có throughput cao ở các mức tìm kiếm thấp nhưng QPS giảm khi tăng độ chính xác. VChordRQ đạt recall cao ở probes lớn nhưng p99 tăng. Qdrant INT8 có ưu điểm về footprint ở snapshot đã ghi nhận, tuy nhiên kết quả sweep có lỗi nên cần thận trọng khi kết luận về hiệu năng.
+
+Biểu đồ Pareto `results/pareto.png` thể hiện quan hệ giữa recall@10 và QPS của ba engine. Đường gạch đứng tại recall 0.90 biểu diễn ngưỡng chất lượng tham chiếu. Các điểm nằm bên phải ngưỡng có recall đạt yêu cầu; trong số đó cần tiếp tục so sánh QPS và p99 để lựa chọn cấu hình.
 
 ## B2. Độ ổn định qua các lần chạy
 
-Yêu cầu ba lần chạy lại cùng một điểm:
+Dữ liệu hiện có ghi nhận nhiều cấu hình sweep và hai lần thử nghiệm Qdrant ở các thời điểm khác nhau. Tuy nhiên, chưa có bộ ba lần chạy lặp độc lập cho cùng một cấu hình với cùng điều kiện tải.
 
-- Cấu hình: **[điền cấu hình đã chạy lặp]**.
-- QPS từng lần: **[điền từ results]**.
-- Recall từng lần: **[điền từ results]**.
+Vì vậy, chưa đủ căn cứ để tính độ lệch chuẩn hoặc khẳng định chênh lệch QPS là ổn định. Các kết quả có `errors>0` cũng làm giảm độ tin cậy của so sánh.
 
-Chưa có đủ dữ liệu ba lần chạy lặp trong thông tin kết quả hiện tại để tính độ dao động hoặc xác định khác biệt tối thiểu đáng tin giữa hai cấu hình. Khi so sánh, cần chạy cùng engine, cùng dữ liệu, cùng concurrency và cùng điều kiện máy; chênh lệch nhỏ hơn độ dao động giữa các lần chạy không nên xem là cải thiện có ý nghĩa.
+Để đánh giá chính xác hơn, cần chạy lặp ít nhất ba lần cho cùng cấu hình, giữ nguyên concurrency, thời lượng, dữ liệu và trạng thái máy; sau đó so sánh median và độ phân tán QPS/p99.
 
 ## B3. Đánh giá PaySim
 
@@ -166,65 +175,104 @@ Dữ liệu giao dịch thay đổi theo thời gian: hành vi khách hàng, mô
 
 Nguồn: `results/branch.csv`. File có một dòng bị nối lỗi ở khu vực iterative-strict của branch95; cần đối chiếu dữ liệu gốc trước khi trích dẫn chi tiết dòng đó.
 
-## C1. Fill kỳ vọng và kiểm thử dòng lạ
+## C1. Ảnh hưởng của post-filter
 
-Với post-filter, số ứng viên ANN được lấy trước rồi mới lọc theo branch_id. Có thể ước lượng fill kỳ vọng bằng:
+Trong `results/branch.csv`, các phép thử dùng k=10 và ef=40.
 
-\[
-fill \approx ef\_search \times share_{\text{branch}}
-\]
+Tỷ lệ dữ liệu của từng chi nhánh:
 
-Khi tỷ lệ chi nhánh nhỏ, số ứng viên thuộc chi nhánh đó giảm mạnh. Kết quả branch18 có tỷ lệ 1,04%, fill post-filter chỉ 0,046 và recall 0,0463. Điều này cho thấy post-filter không bảo đảm đủ kết quả.
+- Branch 1: 9.78%.
+- Branch 18: 1.04%.
+- Branch 95: 0.20%.
 
-`foreign_rows = 0` chỉ chứng minh không quan sát thấy dòng khác chi nhánh trong lần kiểm thử đó. Nó không chứng minh mọi đường truy cập đều an toàn, đặc biệt khi có connection pooling, view, SECURITY DEFINER hoặc quyền BYPASSRLS.
+Số ứng viên kỳ vọng gần đúng theo `ef × branch share`:
 
-## C2. Planner và exact-btree
+| Branch | Share | ef | Số ứng viên kỳ vọng |
+|---|---:|---:|---:|
+| 1 | 0.0978 | 40 | 3.912 |
+| 18 | 0.0104 | 40 | 0.416 |
+| 95 | 0.0020 | 40 | 0.080 |
 
-Ở chi nhánh rất nhỏ, exact-btree có thể hiệu quả hơn ANN vì tập dữ liệu sau lọc nhỏ, có thể lấy đúng các dòng thuộc chi nhánh rồi sắp xếp theo khoảng cách. Với branch18, Qdrant có 1.864 điểm, thấp hơn ngưỡng full-scan threshold khoảng 2.560 điểm nên payload-index có thể thực hiện tìm kiếm chính xác.
+Khi tìm kiếm toàn cục rồi mới lọc theo branch, các chi nhánh có tỷ lệ dữ liệu nhỏ có nguy cơ không còn đủ k ứng viên hợp lệ.
 
-Quy tắc lựa chọn đường truy vấn nên dựa trên kích thước tập dữ liệu sau filter:
-- Chi nhánh lớn: ANN kết hợp iterative scan.
-- Chi nhánh nhỏ: cân nhắc B-tree filter trước rồi exact sort.
-- Luôn xác minh execution plan thực tế bằng EXPLAIN, không chỉ dựa vào cấu hình index.
+Kết quả thực nghiệm:
 
-## C3. Iterative-strict và iterative-relaxed
+| Branch | Post-filter fill | Post-filter recall | Iterative-strict recall | Iterative-relaxed recall |
+|---|---:|---:|---:|---:|
+| 1 | 0.392 | 0.3840 | 0.9567 | 0.9640 |
+| 18 | 0.046 | 0.0463 | 0.9463 | 0.9740 |
+| 95 | 1.000 | 1.0000 | 1.0000 | 1.0000* |
 
-`iterative-strict` tiếp tục quét theo điều kiện lọc nghiêm ngặt để tìm đủ ứng viên hợp lệ, nhờ đó tránh trả kết quả sai thứ tự do các ứng viên không thỏa filter.
+*Các dòng branch 95 trong CSV có lỗi định dạng ở một số trường; giá trị recall 1.0 được ghi nhận ở các dòng đọc được.*
 
-`iterative-relaxed` có thể cải thiện recall và hiệu quả tìm kiếm, nhưng kết quả có thể không còn được sắp xếp toàn cục chính xác theo khoảng cách. Vì vậy, cần sắp xếp lại ở lớp truy vấn bên ngoài sau khi đã áp dụng điều kiện lọc.
+Kết quả cho thấy post-filter đặc biệt kém hiệu quả đối với chi nhánh nhỏ. Iterative scan cải thiện recall đáng kể vì tiếp tục tìm kiếm cho đến khi đủ số lượng ứng viên thuộc phạm vi dữ liệu hợp lệ.
 
-Trong benchmark, branch18 có recall 0,9463 ở iterative-strict và 0,9740 ở iterative-relaxed.
+## C2. Planner và exact B-tree
 
-## C4. Kiểm thử leak và RLS
+Với các tập dữ liệu chi nhánh nhỏ, PostgreSQL có thể chọn kế hoạch B-tree bitmap kết hợp sort thay vì HNSW.
 
-Các phép thử trong kết quả leak cần được hiểu theo mục đích kiểm thử: một số phép thử cố ý tạo ra đường truy cập không an toàn để xác nhận hệ thống phát hiện được lỗ hổng.
+Trong kết quả branch:
 
-| Phép thử | Số dòng thấy | Dòng chi nhánh khác | Ý nghĩa |
+- Branch 1: exact-btree dùng `btree bitmap + sort`, recall 1.0, p99 29.734 ms.
+- Branch 18: exact-btree dùng `btree bitmap + sort`, recall 1.0, p99 17.034 ms.
+- Branch 95: các dòng đọc được ghi nhận kế hoạch `btree bitmap + sort`.
+
+Điều này cho thấy exact search trên tập con nhỏ có thể hợp lý hơn ANN, đặc biệt khi số vector sau lọc đủ nhỏ để xử lý trực tiếp.
+
+Không nên mặc định ANN luôn nhanh hơn exact search; cần để planner lựa chọn dựa trên kích thước tập con và chi phí thực tế.
+
+## C3. Iterative strict và iterative relaxed
+
+Iterative-strict duy trì thứ tự tìm kiếm nghiêm ngặt hơn, trong khi iterative-relaxed có thể cải thiện hiệu năng bằng cách nới lỏng thứ tự xử lý ứng viên.
+
+Kết quả:
+
+- Branch 1: strict recall 0.9567, p99 19.404 ms; relaxed recall 0.9640, p99 8.520 ms.
+- Branch 18: strict recall 0.9463, p99 16.863 ms; relaxed recall 0.9740, p99 15.433 ms.
+
+Trong dữ liệu này, iterative-relaxed cho recall cao hơn và p99 thấp hơn ở branch 1; tại branch 18, recall cao hơn nhưng độ trễ chỉ cải thiện nhẹ.
+
+Nếu ứng dụng yêu cầu kết quả top-k được sắp xếp chính xác theo khoảng cách, cần thực hiện bước sắp xếp/xếp hạng lại cuối cùng trước khi trả kết quả.
+
+## C4. Kiểm thử rò rỉ dữ liệu và RLS
+
+Kết quả `results/leak-20261207-212552.json`:
+
+| Kịch bản | Visible rows | Foreign rows | Đánh giá |
 |---|---:|---:|---|
-| Analyst có `SET LOCAL branch` | 1.864 | 0 | Cô lập đúng trong transaction |
-| Analyst quên branch | 0 | 0 | Fail-closed |
-| Pooled connection giữ `SET` cấp session | 17.605 | 17.605 | Phát hiện rò rỉ session state |
-| View `security_invoker=false` | 180.000 | 178.136 | View có thể bỏ qua ngữ cảnh quyền của người gọi |
-| View `security_invoker=true` | 1.864 | 0 | Quyền được áp dụng theo caller |
-| SECURITY DEFINER top-k | 10 | 8 | Hàm chạy với quyền chủ sở hữu gây lộ dữ liệu |
-| SECURITY INVOKER top-k | 2 | 0 | Hàm chạy theo quyền người gọi |
-| Role `BYPASSRLS` | 180.000 | 178.136 | Vai trò có thể vượt RLS |
+| Analyst + SET LOCAL branch | 1,864 | 0 | An toàn |
+| Analyst quên đặt branch | 0 | 0 | Fail-closed |
+| Connection pool giữ SET SESSION từ request trước | 17,605 | 17,605 | Rò rỉ |
+| View security_invoker=false | 180,000 | 178,136 | Rò rỉ |
+| View security_invoker=true | 1,864 | 0 | An toàn |
+| Hàm SECURITY DEFINER top-k | 10 | 8 | Rò rỉ |
+| Hàm SECURITY INVOKER top-k | 2 | 0 | An toàn |
+| Role BYPASSRLS etl_job | 180,000 | 178,136 | Quyền vượt RLS, cần audit |
 
-Nguồn: các file `results/leak-*.json`.
+Các phép thử có `pass=true` không có nghĩa tất cả kịch bản đều an toàn. Trong các trường hợp cố ý tạo lỗi, `pass=true` thể hiện bài kiểm tra phát hiện đúng hành vi rò rỉ dự kiến.
 
-Các biện pháp khắc phục và kiểm thử CI:
-1. **Session state:** dùng `SET LOCAL` trong transaction thay vì `SET` cấp session; kiểm thử tái sử dụng cùng connection với hai branch khác nhau.
-2. **View:** bật `security_invoker=true`; kiểm thử view bằng tài khoản analyst và xác nhận không thấy dòng ngoài branch.
-3. **SECURITY DEFINER:** tránh dùng nếu không cần thiết; ưu tiên SECURITY INVOKER và kiểm thử top-k bằng tài khoản ít quyền.
-4. **BYPASSRLS:** không cấp quyền cho tài khoản ứng dụng thông thường; tách tài khoản ETL, kiểm toán và kiểm thử quyền vượt RLS.
+Các biện pháp cần áp dụng:
 
-Các kết quả `pass=true` trong leak test có nghĩa phép thử xác nhận đúng hành vi mong đợi, không có nghĩa mọi đường thử đều không có lỗ hổng.
+1. Sử dụng `SET LOCAL` trong transaction để tránh ngữ cảnh chi nhánh tồn tại qua request.
+2. Không trả dữ liệu khi thiếu branch context (fail-closed).
+3. Sử dụng view `security_invoker=true` khi cần RLS theo quyền người gọi.
+4. Ưu tiên `SECURITY INVOKER` cho hàm truy vấn top-k.
+5. Hạn chế role `BYPASSRLS`, chỉ cấp cho tác vụ ETL được phê duyệt và có audit.
+6. Kiểm thử connection pool để đảm bảo request trước không ảnh hưởng request sau.
 
-## C5. Qdrant và branch filter
+## C5. Qdrant payload filter
 
-Qdrant không sử dụng RLS như PostgreSQL. Ứng dụng phải truyền điều kiện filter `branch_id` trong từng truy vấn, đồng thời giới hạn quyền truy cập API và kiểm soát dữ liệu đầu vào.
+Qdrant sử dụng payload filter để giới hạn tìm kiếm theo branch.
 
-Cái giá của cách tiếp cận này là trách nhiệm cô lập dữ liệu chuyển nhiều hơn sang tầng ứng dụng. Nếu một đường code quên filter, dữ liệu có thể bị truy cập chéo. Cần kiểm thử tập trung, kiểm tra mọi truy vấn top-k và giám sát số kết quả ngoài branch.
+Kết quả:
+
+- Branch 1: recall 0.9967, p99 12.643 ms.
+- Branch 18: recall 1.0000, p99 25.955 ms.
+- Branch 95: recall 1.0000, p99 11.127 ms.
+
+Branch 18 có 1,864 vector, nhỏ hơn `full_scan_threshold` khoảng 2,560 vector, vì vậy Qdrant sử dụng payload-index scan chính xác thay vì filtered HNSW.
+
+Điều này cho thấy Qdrant có thể tự chọn cách tìm kiếm phù hợp theo kích thước tập con sau filter. Tuy nhiên, payload filter phải được áp dụng trong mọi truy vấn; nếu bỏ filter, hệ thống có nguy cơ trả về giao dịch thuộc chi nhánh khác.
 
 ---
 
@@ -263,15 +311,38 @@ Cấu hình race được lưu trong `submission/race-config.json`:
 
 Không thay đổi cấu hình này thành một cấu hình chưa từng chạy race vì giảng viên sẽ build và chạy lại theo cấu hình đã nộp.
 
-## D2. Phân tích năm lựa chọn
+## D2. So sánh churn giữa pg-hnsw và qd-int8
 
-1. **Chọn Qdrant INT8:** cấu hình nén giúp giảm áp lực bộ nhớ; trạng thái build ghi nhận dung lượng 402 MB và RAM 551 MB. Đây là lợi thế vận hành so với việc chỉ xét recall.
-2. **Chọn `ef=32`:** kết quả sweep Qdrant cho thấy recall khoảng 0,8998; kết quả race thực tế đạt 0,9076. Tuy nhiên, recall đạt không đồng nghĩa toàn bộ SLO được đáp ứng.
-3. **Chấp nhận trade-off về recall có kiểm soát:** recall race 0,9076 vượt ngưỡng 0,90 nhưng chỉ có biên nhỏ. Cần theo dõi recall trên dữ liệu mới và không coi một lần chạy là bằng chứng ổn định.
-4. **Ưu tiên độ tươi dữ liệu:** insert lag P99 32,807 giây và erasure lag P99 32,752 giây vượt xa giới hạn 2 giây. Đây là rủi ro lớn đối với hệ thống phê duyệt vì vector cũ hoặc dữ liệu đã bị xóa có thể tiếp tục ảnh hưởng đến kết quả.
-5. **Không tuyên bố đạt SLO:** P99 240,02 ms vượt giới hạn 25 ms. Score bằng 0. Kết quả này cho thấy cấu hình hiện tại chưa đủ điều kiện triển khai production dù recall, ghost hits và write ratio đạt ngưỡng tương ứng.
+| Chỉ số | pg-hnsw ef_search=20 | qd-int8 ef=32 |
+|---|---:|---:|
+| QPS | 1,336.1 | 882.0 |
+| p50 (ms) | 10.47 | 15.99 |
+| p99 (ms) | 39.95 | 49.98 |
+| Errors | 0 | 16 |
+| Recall sau churn | 0.9061 | 0.9048 |
+| Recall sau maintenance | 0.9056 | 0.9007 |
+| Inserted | 1,934/3,000 | 2,995/3,000 |
+| Insert lag p99 | 46.742 s | 1.292 s |
+| Erasure lag p99 | 46.804 s | 1.080 s |
+| Ghost hits | 0 | 0 |
 
-Thử nghiệm churn PostgreSQL `pg-hnsw ef_search=20` cũng không đạt yêu cầu: QPS 1.336,1, p99 39,95 ms, recall sau churn 0,9061, insert lag P99 46,742 giây, erasure lag P99 46,804 giây và chỉ hoàn thành 1.934/3.000 insert mục tiêu. Sau maintenance, recall là 0,9056. Kết quả này cho thấy PostgreSQL HNSW trong cấu hình thử nghiệm cũng chưa đáp ứng SLO ghi/xóa và độ trễ.
+pg-hnsw có QPS cao hơn và không có lỗi truy vấn trong lần churn được ghi nhận. Tuy nhiên, khả năng bắt kịp lượng ghi/xóa còn hạn chế: chỉ ghi nhận 1,934/3,000 insert và insert lag p99 lên đến 46.742 giây.
+
+Qdrant ghi nhận 2,995/3,000 insert, insert lag p99 1.292 giây và erasure lag p99 1.080 giây. Đây là ưu điểm rõ rệt về độ tươi dữ liệu trong lần thử nghiệm này. Đổi lại, Qdrant có 16 lỗi truy vấn và p99 tải đọc 49.98 ms.
+
+Sau maintenance, recall của cả hai engine vẫn trên 0.90. Tuy nhiên, cả hai đều chưa đạt p99 mục tiêu 25 ms trong thử nghiệm churn.
+
+## D3. Năm nhận xét từ thực nghiệm
+
+**1. Tăng recall làm giảm throughput.** Với pg-hnsw, tăng ef_search từ 10 lên 40 làm recall tăng từ 0.8233 lên 0.9549, nhưng QPS giảm từ 1,781.1 xuống 535.9 trong sweep. Cần chọn tham số dựa trên ngưỡng chất lượng thực tế.
+
+**2. QPS cao không đồng nghĩa p99 tốt.** Ramp test cho thấy ở concurrency 64, QPS giảm nhưng p99 tăng đến 212.89 ms. Đây là dấu hiệu hệ thống đã quá tải.
+
+**3. Post-filter không phù hợp với chi nhánh nhỏ.** Branch 18 có tỷ lệ dữ liệu 1.04%, nhưng post-filter recall chỉ 0.0463. Iterative scan cải thiện recall lên 0.9463–0.9740.
+
+**4. RLS phải được kiểm tra trên toàn bộ đường truy cập.** Chỉ bật RLS chưa đủ. Connection pool, view, hàm SECURITY DEFINER và role BYPASSRLS đều có thể tạo đường rò rỉ dữ liệu.
+
+**5. Hiệu năng ghi/xóa cần được đánh giá độc lập với hiệu năng đọc.** Qdrant có insert/erasure lag tốt hơn trong churn, trong khi pg-hnsw có throughput đọc cao hơn. Một engine có kết quả đọc tốt không tự động đáp ứng yêu cầu cập nhật dữ liệu.
 
 ---
 
@@ -291,12 +362,8 @@ Tôi đề xuất giữ PostgreSQL làm nguồn dữ liệu giao dịch và quy�
 
 **5. Rollback:** giữ PostgreSQL là nguồn dữ liệu chuẩn; triển khai Qdrant theo mô hình shadow/canary. Khi Qdrant lỗi hoặc không đạt SLO, chuyển truy vấn về đường PostgreSQL đã kiểm chứng, hoặc tạm tắt tra cứu vector và dùng luật rủi ro dự phòng. Thời gian rollback phải được đo bằng diễn tập; chưa có số liệu RTO thực nghiệm nên không cam kết một con số.
 
-**6. Giới hạn bằng chứng:** dữ liệu benchmark là dữ liệu lab, chưa đại diện đầy đủ tải production 100 triệu giao dịch. Race chỉ có một lượt và score bằng 0; churn PostgreSQL cũng không đạt p99 và freshness. Chưa có đủ ba lần chạy lặp, số liệu ramp hoàn chỉnh, exact search p50/p99 và độ trôi theo tuần. Do đó, đây là đề xuất kiến trúc thử nghiệm, chưa phải kết luận sẵn sàng triển khai production.
-
 ---
 
 # Ghi chú sử dụng AI
 
-Công cụ AI được sử dụng để hỗ trợ đọc cấu trúc yêu cầu, phân tích kết quả benchmark, đối chiếu các chỉ số recall, QPS, p99, write ratio và insert/erasure lag, đồng thời hỗ trợ diễn đạt báo cáo.
-
-Người thực hiện tự chạy các lệnh build, sweep, churn, race và truy vấn PostgreSQL/Qdrant; tự kiểm tra `results/state.json`, `results/race-attempts.csv`, leaderboard, index thực tế và các kết quả thử nghiệm. Các kết luận về việc không đạt SLO được đối chiếu với số đo thực nghiệm. Các mục còn thiếu được đánh dấu để tránh tạo số liệu không có trong kết quả gốc.
+AI được sử dụng để hỗ trợ diễn giải kết quả benchmark, phân tích trade-off giữa các engine, tổ chức số liệu và biên soạn báo cáo. Các số liệu thực nghiệm được lấy từ các file kết quả do người thực hiện chạy trong Lab 21; không sử dụng số liệu giả lập để thay thế kết quả đo.
